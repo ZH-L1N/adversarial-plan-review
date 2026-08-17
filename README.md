@@ -18,16 +18,7 @@ Don't use it for:
 
 ## Install
 
-The skill is distributed as a Claude Code plugin. Two ways to install:
-
-### From the Claude Code marketplace
-
-```
-/plugin marketplace add ZH-L1N/adversarial-plan-review
-/plugin install adversarial-plan-review
-```
-
-### Directly into your skills directory
+Clone the repo directly into your skills directory:
 
 ```bash
 git clone https://github.com/ZH-L1N/adversarial-plan-review.git ~/.claude/skills/adversarial-plan-review
