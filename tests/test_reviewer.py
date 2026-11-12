@@ -567,7 +567,7 @@ def test_invoke_claude_without_model_usage_records_the_canonical_id(
     monkeypatch.setattr(reviewer.subprocess, "run", fake)
 
     result = _invoke_claude("p", round_n=1, model=None, repo_root=str(tmp_path))
-    assert result.model == "claude-opus-5"
+    assert result.model == "claude-opus-5-5"
 
 
 def test_invoke_claude_model_usage_still_wins_over_the_alias_map(
@@ -606,13 +606,13 @@ def test_invoke_claude_alias_fallback_dodges_the_openai_rate_override(
     result = _invoke_claude("p", round_n=1, model=None, repo_root=str(tmp_path))
 
     tokens_input = 9 + 1200 + 37000
-    expected = (tokens_input * 5.0 + 500 * 25.0) / 1_000_000  # claude-opus-5 rates
+    expected = (tokens_input * 4.0 + 500 * 20.0) / 1_000_000  # claude-opus-5-5 rates
     assert result.usage.cost_usd == pytest.approx(expected)
 
 
 @pytest.mark.parametrize(
     "alias,canonical",
-    [("opus", "claude-opus-5"), ("sonnet", "claude-sonnet-5"), ("fable", "claude-fable-5")],
+    [("opus", "claude-opus-5-5"), ("sonnet", "claude-sonnet-5"), ("fable", "claude-fable-5")],
 )
 def test_claude_model_aliases_cover_the_documented_cli_aliases(alias, canonical):
     assert CLAUDE_MODEL_ALIASES[alias] == canonical
@@ -635,16 +635,22 @@ def test_resolve_claude_model_id_prefers_the_requested_model_over_aux_entries():
     envelope = {
         "modelUsage": {
             "claude-haiku-4-5-20251001": {"canonicalModel": "claude-haiku-4-5"},
-            "claude-opus-5": {"canonicalModel": "claude-opus-5"},
+            "claude-opus-5-5": {"canonicalModel": "claude-opus-5-5"},
         }
     }
-    assert _resolve_claude_model_id(envelope, fallback="opus") == "claude-opus-5"
+    assert _resolve_claude_model_id(envelope, fallback="opus") == "claude-opus-5-5"
 
 
 def test_resolve_claude_model_id_matches_dated_variants_of_the_requested_model():
-    envelope = {"modelUsage": {"claude-opus-5-20260101": {}}}
+    envelope = {
+        "modelUsage": {
+            "claude-haiku-4-5-20251001": {"canonicalModel": "claude-haiku-4-5"},
+            "claude-opus-5-5-20260101": {},
+        }
+    }
     assert (
-        _resolve_claude_model_id(envelope, fallback="opus") == "claude-opus-5-20260101"
+        _resolve_claude_model_id(envelope, fallback="opus")
+        == "claude-opus-5-5-20260101"
     )
 
 
@@ -940,8 +946,8 @@ def test_error_envelope_cost_estimates_when_total_absent():
         reviewer._raise_on_claude_error_envelope(
             env, max_turns=120, max_budget="5.0", chosen_model="opus"
         )
-    # opus -> claude-opus-5 -> $5/1M input
-    assert exc.value.cost_usd == pytest.approx(5.0)
+    # opus -> claude-opus-5-5 -> $4/1M input
+    assert exc.value.cost_usd == pytest.approx(4.0)
 
 
 def test_error_envelope_cost_is_unknown_not_zero_when_unpriceable():

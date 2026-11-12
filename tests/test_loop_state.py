@@ -30,10 +30,12 @@ from loop_state import (
     evaluate_bloat,
     evaluate_exit,
     execute_start_over,
+    exit_decision_summary,
     load_sidecars,
     plan_start_over,
     regenerate_fixes_md,
     restore_snapshots_from_sidecars,
+    split_plan_file,
     take_initial_snapshot,
     validate_sidecar,
     write_sidecar_atomic,
@@ -1128,3 +1130,86 @@ def test_accounting_deferral_is_schema_valid_in_a_sidecar():
     validate_sidecar(sidecar)
     assert sidecar["cost_accounting_complete"] is False
     assert sidecar["deferrals_at_exit"][0]["item_id"] == "cost_accounting"
+
+
+# --- split_plan_file (the plan file the user names) --------------------------
+
+
+@pytest.mark.parametrize(
+    "name,version,slug",
+    [
+        ("2026-11-12-pane-reviewer.md", "2026-11-12", "pane-reviewer"),
+        ("v2.2-insights-hardening.md", "v2.2", "insights-hardening"),
+        ("v0.0.5-search-index.md", "v0.0.5", "search-index"),
+        ("claude-transport-plan.md", "claude", "transport-plan"),
+        # A date that is not followed by a slug is not the dated form.
+        ("2026-11-12.md", "2026", "11-12"),
+    ],
+)
+def test_split_plan_file_fixed_rule(isolated_repo, name, version, slug):
+    assert split_plan_file(f"plans/{name}") == (version, slug)
+    # Every reader keys on the recombined stem, so the split must round-trip.
+    assert f"{version}-{slug}.md" == name
+
+
+def test_split_plan_file_accepts_an_absolute_path(isolated_repo):
+    path = isolated_repo / "plans" / "2026-11-12-demo.md"
+    assert split_plan_file(path) == ("2026-11-12", "demo")
+    assert split_plan_file("./plans/2026-11-12-demo.md") == ("2026-11-12", "demo")
+
+
+@pytest.mark.parametrize(
+    "plan_file",
+    [
+        "plans/archive/v1-old.md",  # nested
+        "v1-elsewhere.md",          # not under plans/
+        "plans/roadmap.md",         # no hyphen
+        "plans/-leading.md",        # empty version
+        "plans/v1-notes.txt",       # not markdown
+    ],
+)
+def test_split_plan_file_refuses_what_it_cannot_split(isolated_repo, plan_file):
+    """Stop and ask — never rename or move the file to fit a pattern."""
+    with pytest.raises(ValueError):
+        split_plan_file(plan_file)
+
+
+def test_dated_plan_resumes_its_own_sidecars(isolated_repo, make_sidecar_factory):
+    """The split is safe for resume: readers recombine `<version>-<slug>`."""
+    plan = isolated_repo / "plans" / "2026-11-12-pane-reviewer.md"
+    plan.write_text("# plan\n", encoding="utf-8")
+    version, slug = split_plan_file("plans/2026-11-12-pane-reviewer.md")
+    sidecar = make_sidecar_factory(
+        round_n=1, plan_content="# plan\n", baseline_plan_content="# plan\n",
+        cumulative_cost_usd=0.4,
+    )
+    write_sidecar_atomic(sidecar, slug=slug, version=version)
+
+    assert (isolated_repo / "plans/fixs/2026-11-12-pane-reviewer-round-1.json").is_file()
+    status = detect_resume(slug=slug, version=version)
+    assert status.has_prior_run and status.last_completed_round == 1
+    assert status.cumulative_cost_usd == pytest.approx(0.4)
+    assert plan.is_file()  # never renamed
+
+
+# --- exit_decision_summary ----------------------------------------------------
+
+
+def test_exit_decision_summary_is_one_json_line_of_the_stop_fields():
+    decision = ExitDecision(
+        reason=ExitReason.CEILING_HIT,
+        open_highs=["f_r5_1"],
+        open_mediums=["f_r5_2"],
+        open_questions=[],
+        needs_soft_block=True,
+        unvalidated_accepts=[("f_r5_3", "high")],
+        accounting_incomplete=True,
+    )
+    summary = exit_decision_summary(decision)
+    assert json.loads(json.dumps(summary)) == {
+        "reason": "ceiling_hit",
+        "open_highs": ["f_r5_1"],
+        "unvalidated_accepts": [["f_r5_3", "high"]],
+        "accounting_incomplete": True,
+        "needs_soft_block": True,
+    }

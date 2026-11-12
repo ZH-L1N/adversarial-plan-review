@@ -46,6 +46,12 @@ def test_estimate_cost_known_model_claude_opus_5():
     assert cost == pytest.approx(expected)
 
 
+def test_estimate_cost_known_model_claude_opus_5_5():
+    """claude-opus-5-5 = $4/1M input + $20/1M output; what the `opus` alias resolves to."""
+    cost = estimate_cost_usd("claude-opus-5-5", tokens_input=1_000_000, tokens_output=1_000_000)
+    assert cost == pytest.approx(4.0 + 20.0)
+
+
 def test_estimate_cost_known_model_claude_sonnet_5():
     cost = estimate_cost_usd("claude-sonnet-5", tokens_input=1000, tokens_output=500)
     expected = (1000 * 3 + 500 * 15) / 1_000_000
@@ -194,13 +200,35 @@ def test_tracker_per_round_returns_copy():
 # --- cap_threshold_usd -------------------------------------------------------
 
 
-def test_cap_threshold_default():
-    assert cap_threshold_usd() == 5.0
+@pytest.fixture
+def no_explicit_cap(monkeypatch):
+    """The skill's own .env may set the knob; these tests are about the default."""
+    monkeypatch.delenv("ADVERSARIAL_MAX_COST_USD", raising=False)
 
 
-def test_cap_threshold_env_override(monkeypatch):
-    monkeypatch.setenv("ADVERSARIAL_MAX_COST_USD", "20.0")
-    assert cap_threshold_usd() == 20.0
+@pytest.mark.parametrize("transport", ["openai", "codex"])
+def test_cap_threshold_default_is_five_dollars_off_claude(no_explicit_cap, transport):
+    assert cap_threshold_usd(5, transport) == 5.0
+    assert cap_threshold_usd(20, transport) == 5.0
+
+
+@pytest.mark.parametrize(
+    "max_rounds,expected", [(1, 5.0), (3, 5.0), (5, 7.5), (10, 15.0)]
+)
+def test_cap_threshold_scales_with_rounds_on_claude(no_explicit_cap, max_rounds, expected):
+    """max(5, 1.5 x max_rounds): a repo-verifying round costs more than $1."""
+    assert cap_threshold_usd(max_rounds, "claude") == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("transport", ["openai", "claude"])
+def test_cap_threshold_explicit_env_always_wins(monkeypatch, transport):
+    monkeypatch.setenv("ADVERSARIAL_MAX_COST_USD", "2.0")
+    assert cap_threshold_usd(10, transport) == 2.0
+
+
+def test_cap_threshold_empty_env_value_is_not_explicit(monkeypatch):
+    monkeypatch.setenv("ADVERSARIAL_MAX_COST_USD", "")
+    assert cap_threshold_usd(10, "claude") == 15.0
 
 
 # --- restore_cumulative_from_sidecars ----------------------------------------

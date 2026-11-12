@@ -6,7 +6,9 @@ A Claude Code skill that runs a GAN-style adversarial review loop on a plan mark
 
 ## When to use
 
-Trigger this skill when:
+The skill runs only on an explicit ask: say "adversarial plan review", "/adversarial-plan-review", "GAN review my plan", "codex-review my plan", "stress-test this plan with another model" or "use the codex pane to review the plan"; say yes when Claude offers it; or let `/ship` run it in orchestrated mode. Having just drafted a plan is **not** a trigger — Claude offers the review in one line and waits for a yes.
+
+Ask for it when:
 - You've drafted an implementation plan and want adversarial pressure before writing code
 - A plan has multiple stakeholders and you want a neutral, structured critique
 - You're about to ship a complex feature and want one more pass at "what could go wrong?"
@@ -14,7 +16,7 @@ Trigger this skill when:
 Don't use it for:
 - Code review (use `/code-review:code-review` or `/codex:review` instead)
 - PR / git diff review
-- Source-code-level investigations — this skill never reads or edits source code
+- Source-code-level investigations — this skill never edits source code
 
 ## Install
 
@@ -117,7 +119,7 @@ ls plans/search-index-v0.0.5.md
 #    The skill will:
 #      a. Run a pre-flight git check
 #      b. Auto-detect or prompt for transport (Setup §5.0a step 2)
-#      c. Ask you for the plan slug + version (e.g. "search-index", "v0.0.5")
+#      c. Use the plan file you name, as is (it asks if you named none; it never renames it)
 #      d. Detect any prior runs and offer resume / start-over / cancel
 #      e. Run the loop
 ```
@@ -129,7 +131,7 @@ The skill loops until one of these exit reasons fires (priority order, per [§5.
 | `approved` | Reviewer returned `NO_FINDINGS` (schema guarantees no open questions either) |
 | `planner_locked` | Every finding this round was rejected by the planner |
 | `resolved` | Zero unresolved highs + zero open questions + every medium decided **and** no findings were accepted this round. Accepts produce edits that the next round's reviewer must validate, so a same-round `resolved` exit is suppressed when accepts are present — the loop continues to N+1 and converges via `approved` instead. |
-| `cost_capped` | Cumulative spend ≥ `ADVERSARIAL_MAX_COST_USD` (default `$5`) |
+| `cost_capped` | Cumulative spend ≥ the effective cost cap: `ADVERSARIAL_MAX_COST_USD` if set, otherwise `max(5, 1.5 × max rounds)` on the `claude` transport and `$5` on the others |
 | `ceiling_hit` | Round count ≥ `ADVERSARIAL_MAX_ROUNDS` (defaults to `loop_state.DEFAULT_MAX_ROUNDS`) |
 | `resolved_with_deferrals` | One of the above fired with open items, and the user explicitly deferred them via `AskUserQuestion` |
 
@@ -167,6 +169,7 @@ All are optional except `OPENAI_API_KEY` when using the OpenAI transport.
 | Variable | Default | Description |
 |---|---|---|
 | `ADVERSARIAL_TRANSPORT` | (auto) | Force `openai`, `codex` or `claude`; otherwise auto-detect. Any other value is a hard error (`anthropic` included) |
+| `ADVERSARIAL_PANE_REVIEWER` | (unset) | Machine-local: the tab label of a standing herdr reviewer pane, resolved inside the caller's workspace. Used by a herdr hub when no pane is named and `ADVERSARIAL_TRANSPORT` is unset; see SKILL.md "Pane reviewer (herdr)" |
 | `OPENAI_API_KEY` | — | Required when transport is `openai` |
 | `OPENAI_REVIEWER_MODEL` | `gpt-5.6-sol` | Model used by the OpenAI Responses API path. Other valid options: `gpt-5.6-terra` (half the cost, balanced), `gpt-5.6-luna` (cheapest), `gpt-5.5`, `gpt-5.5-pro` (~6× sol cost, higher accuracy), `gpt-5.4`, `gpt-5-mini` |
 | `OPENAI_MAX_TOKENS` | `8000` | Max output tokens per reviewer response |
@@ -174,7 +177,7 @@ All are optional except `OPENAI_API_KEY` when using the OpenAI transport.
 | `OPENAI_OUTPUT_USD_PER_1M` | (built-in rates) | Override output price per 1M tokens (`gpt*` rows only) |
 | `CLAUDE_REVIEWER_MODEL` | `opus` | Model for the Claude CLI path. A CLI alias (`opus`/`sonnet`/`fable`) or a full model id; the *resolved* id is what gets recorded and rate-keyed — from `modelUsage[*].canonicalModel` when the envelope reports it, else from the alias map |
 | `ADVERSARIAL_CLAUDE_TOOLS` | `Read,Grep,Glob,Bash` | The tool SET (`--tools`) the reviewer subprocess may use. It can only **narrow**: the pre-grant (`--allowedTools`, a fixed `Read,Grep,Glob`) is intersected with it, so setting `Read,Grep,Glob` drops the shell entirely while adding tools here grants nothing. There is deliberately no env var for the pre-grant — see "Why the SET and the GRANT differ" above |
-| `ADVERSARIAL_CLAUDE_TIMEOUT_S` | `1200` | Wall-clock timeout for one claude round. A timeout is classified transient (one retry) |
+| `ADVERSARIAL_CLAUDE_TIMEOUT_S` | `1200` | Wall-clock timeout for one claude round. A timeout is **not** retried: the retry would inherit the same timeout |
 | `ADVERSARIAL_CLAUDE_MAX_TURNS` | `120` | `--max-turns` cap (2× the max turn count observed in the design probes). Exhausting it truncates the round → transient, one retry |
 | `ADVERSARIAL_CLAUDE_MAX_BUDGET_USD` | `5.0` | `--max-budget-usd` cap for one claude round |
 
@@ -183,7 +186,7 @@ All are optional except `OPENAI_API_KEY` when using the OpenAI transport.
 | Variable | Default | Description |
 |---|---|---|
 | `ADVERSARIAL_MAX_ROUNDS` | `loop_state.DEFAULT_MAX_ROUNDS` (`5`) | Hard ceiling on review rounds. Reaching it is a budget checkpoint, not a hard stop: with open items the soft-block asks you to continue, defer, or accept the risk. Raise for large/architectural plans. |
-| `ADVERSARIAL_MAX_COST_USD` | `5.0` | Per-run cost cap |
+| `ADVERSARIAL_MAX_COST_USD` | (unset) | Per-run cost cap. Unset, the default is `max(5, 1.5 × max rounds)` when the round's actual transport is `claude`, else `$5` (`cost_tracker.cap_threshold_usd`). It is a post-round continuation checkpoint, not a billing ceiling, and it does not raise `ADVERSARIAL_CLAUDE_MAX_BUDGET_USD` |
 | `ADVERSARIAL_BLOAT_THRESHOLD` | `0.20` | Plan-bloat trigger threshold (fractional growth) |
 | `ADVERSARIAL_BLOAT_WINDOW` | `3` | Plan-bloat lookback window (number of rounds) |
 
@@ -200,17 +203,18 @@ Built-in per-1M-token rates (cached as of July 2026):
 | Model | Input $/1M | Output $/1M |
 |---|---|---|
 | `gpt-5.6-sol` | $5 | $30 |
-| `gpt-5.6-terra` | $2.50 | $15 |
-| `gpt-5.6-luna` | $1 | $6 |
+| `gpt-5.6-terra` | $2 | $12 |
+| `gpt-5.6-luna` | $0.20 | $1.20 |
 | `gpt-5.5` | $5 | $30 |
 | `gpt-5.5-pro` | $30 | $180 |
 | `gpt-5.4` | $5 | $30 |
 | `gpt-5` | $5 | $30 |
 | `gpt-5-mini` | $1 | $4 |
+| `claude-opus-5-5` | $4 | $20 |
 | `claude-opus-5` | $5 | $25 |
 | `claude-sonnet-5` | $3 | $15 |
 
-The `claude-*` rows are a **fallback only**: the Claude CLI reports `total_cost_usd` on its result envelope — non-zero even on subscription sessions — and that figure is recorded verbatim. The rates above are used only if a future CLI stops reporting it, and are keyed on the *resolved* model id (`claude-opus-5`), never on the `opus` CLI alias. Token accounting for that path sums `input_tokens + cache_creation_input_tokens + cache_read_input_tokens`; reading `input_tokens` alone under-reports badly (a probe showed `9` against ~37k cache tokens on the same call).
+The `claude-*` rows are a **fallback only**: the Claude CLI reports `total_cost_usd` on its result envelope — non-zero even on subscription sessions — and that figure is recorded verbatim. The rates above are used only if a future CLI stops reporting it, and are keyed on the *resolved* model id (`claude-opus-5-5`), never on the `opus` CLI alias. Token accounting for that path sums `input_tokens + cache_creation_input_tokens + cache_read_input_tokens`; reading `input_tokens` alone under-reports badly (a probe showed `9` against ~37k cache tokens on the same call).
 
 A **typical 5-round review** of a 1,000-line plan runs about:
 
@@ -290,7 +294,7 @@ The error carries an `is_transient` hint; the loop retries once on transient err
 The Codex CLI returned a non-zero exit. Check:
 1. `codex login` — is your auth current?
 2. The chosen model (`OPENAI_REVIEWER_MODEL=gpt-5.6-sol` by default) — is it available to your Codex tier? The gpt-5.6 family requires a Codex CLI from July 2026 or later; run `codex --version` and update if the model is rejected.
-3. Try invoking `codex exec -m gpt-5.6-sol < /tmp/round-N-prompt.txt` manually to see the full stderr.
+3. Re-run the round with `keep_prompt=True` and feed `outcome.prompt_debug_path` to `codex exec -m gpt-5.6-sol` manually to see the full stderr.
 
 ### "Schema validation failed: ..."
 
@@ -320,6 +324,7 @@ plans/v2-plan.md                      # Full design doc (1,159 lines) — the so
 plans/fixs/v2-plan-fixes.md           # 18-round dogfood transcript that produced the v2 design
 scripts/
   reviewer.py                         # Transport abstraction (OpenAI / Claude / Codex)
+  pane_round.py                       # Herdr pane reviewer: selection, request files, result validation, persist
   parse_review.py                     # REVIEW_SCHEMA, parsers, severity inference
   cost_tracker.py                     # Per-round + cumulative cost
   first_run.py                        # Pre-flight transport check + .env writer
@@ -346,6 +351,6 @@ MIT. See `LICENSE`.
 
 Issues and PRs welcome. Before opening a PR:
 
-1. Run `python -m pytest tests/` — the suite must pass.
+1. Run `uv run --no-project --with openai --with jsonschema --with httpx --with pytest python -m pytest tests/` — the suite must pass. `jsonschema` and `httpx` are needed by the sidecar-schema and OpenAI-error tests.
 2. If you change the loop logic or sidecar schema, update the relevant section of `plans/v2-plan.md` and bump the schema version in `scripts/sidecar_schema.json` + `loop_state.SCHEMA_VERSION`.
 3. For non-trivial changes, run the v1 dogfood loop against your modified plan to surface contradictions before code review.

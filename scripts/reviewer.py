@@ -63,7 +63,7 @@ DEFAULT_CLAUDE_MODEL = "opus"
 # applied to a claude round. Covers the documented aliases; anything else passes
 # through unchanged rather than being guessed at.
 CLAUDE_MODEL_ALIASES = {
-    "opus": "claude-opus-5",
+    "opus": "claude-opus-5-5",
     "sonnet": "claude-sonnet-5",
     "fable": "claude-fable-5",
 }

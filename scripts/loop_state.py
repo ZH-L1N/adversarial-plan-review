@@ -29,6 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -156,6 +157,48 @@ class RoundState:
     cumulative_cost_usd: float = 0.0
     duration_seconds: float = 0.0
     plan_size_delta: int = 0
+
+
+# --- Plan identity (the file the user names) ---------------------------------
+
+
+_DATE_PREFIX = re.compile(r"^(\d{4}-\d{2}-\d{2})-(.+)$")
+
+
+def split_plan_file(plan_file: str | Path, *, repo_root: Path | None = None) -> tuple[str, str]:
+    """Derive `(version, slug)` from the plan file the user named.
+
+    Fixed rule, so every reader recombines the same `<version>-<slug>` stem:
+    a stem starting with `YYYY-MM-DD-` splits into that date and the rest;
+    any other stem splits at its first hyphen. The file is never renamed to
+    fit a pattern — an unsupported name raises `ValueError`, and the caller
+    stops and asks.
+
+    Supported: a `.md` file directly under `<repo_root>/plans/` whose stem
+    contains a hyphen. `repo_root` defaults to the process cwd, which is where
+    every other path in this module resolves from.
+    """
+    root = (repo_root or Path.cwd()).resolve()
+    path = Path(plan_file)
+    resolved = (path if path.is_absolute() else root / path).resolve()
+    if resolved.parent != (root / "plans").resolve():
+        raise ValueError(
+            f"plan file must sit directly under plans/ (got {plan_file}); "
+            "a nested path is not supported — ask the user"
+        )
+    if resolved.suffix != ".md":
+        raise ValueError(f"plan file must be a .md file (got {plan_file})")
+    stem = resolved.stem
+    dated = _DATE_PREFIX.match(stem)
+    if dated:
+        return dated.group(1), dated.group(2)
+    version, hyphen, slug = stem.partition("-")
+    if not hyphen or not version or not slug:
+        raise ValueError(
+            f"plan file stem {stem!r} has no hyphen to split version from slug "
+            "— ask the user; never rename the file to fit"
+        )
+    return version, slug
 
 
 # --- Snapshot machinery (§5.3.1) ---------------------------------------------
@@ -836,6 +879,22 @@ def evaluate_exit(
         # round N+1's reviewer is the validation these items are waiting for.
         unvalidated_accepts=unvalidated_accepts,
     )
+
+
+def exit_decision_summary(decision: ExitDecision) -> dict[str, Any]:
+    """The fields an orchestrator needs to act on an exit, as plain JSON types.
+
+    Printed as one JSON line by SKILL.md step 7 (and by `pane_round.py
+    persist`), so `/ship` can decide mechanically instead of re-deriving the
+    stop conditions from a reason string.
+    """
+    return {
+        "reason": decision.reason.value,
+        "open_highs": list(decision.open_highs),
+        "unvalidated_accepts": [list(pair) for pair in decision.unvalidated_accepts],
+        "accounting_incomplete": decision.accounting_incomplete,
+        "needs_soft_block": decision.needs_soft_block,
+    }
 
 
 ACCOUNTING_DEFERRAL_ITEM_ID = "cost_accounting"

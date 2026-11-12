@@ -46,6 +46,7 @@ _DEFAULT_RATES: dict[str, tuple[float, float]] = {
     # model estimates as $0.00, which silently disarms the cost cap on the
     # fallback path.
     "claude-fable-5": (10.0, 50.0),
+    "claude-opus-5-5": (4.0, 20.0),
     "claude-opus-5": (5.0, 25.0),
     "claude-sonnet-5": (3.0, 15.0),
     "claude-haiku-4-5": (1.0, 5.0),
@@ -133,9 +134,31 @@ class CumulativeCostTracker:
         return round_cost
 
 
-def cap_threshold_usd() -> float:
-    """Per-run cost cap (USD). Default $5; overridable via env."""
-    return float(os.environ.get("ADVERSARIAL_MAX_COST_USD", "5.0"))
+DEFAULT_COST_CAP_USD = 5.0
+# A repo-verifying claude round costs more than a text-only one, so a flat $5
+# fired the cap before a default-ceiling run could finish.
+CLAUDE_COST_CAP_PER_ROUND_USD = 1.5
+
+
+def cap_threshold_usd(max_rounds: int, transport: str) -> float:
+    """Effective per-run cost cap (USD) — the one place the default lives.
+
+    An explicit `ADVERSARIAL_MAX_COST_USD` always wins. Otherwise the default
+    is `max(5, 1.5 x max_rounds)` when the round's ACTUAL transport is
+    `claude`, else $5.
+
+    Two things this is not. It is a post-round continuation checkpoint, not a
+    billing ceiling: it is compared against spend already incurred, so the
+    round that crosses it has been paid for. And it does not raise
+    `ADVERSARIAL_CLAUDE_MAX_BUDGET_USD`, the separate $5-per-invocation guard
+    `reviewer._invoke_claude` passes as `--max-budget-usd`.
+    """
+    explicit = os.environ.get("ADVERSARIAL_MAX_COST_USD")
+    if explicit:
+        return float(explicit)
+    if transport == "claude":
+        return max(DEFAULT_COST_CAP_USD, CLAUDE_COST_CAP_PER_ROUND_USD * max_rounds)
+    return DEFAULT_COST_CAP_USD
 
 
 def restore_cumulative_from_sidecars(fixs_dir: Path, slug: str, version: str) -> float:
