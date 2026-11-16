@@ -108,17 +108,29 @@ def resolve_pane(
     the identity is resolved again every round.
     """
     live = [a for a in agents if a.get("agent")]
+    foreign: list[dict[str, Any]] = []
     if not tab_label_only:
+        # Scoped to the caller's workspace like the tab label: a hub briefs
+        # agents in its own workspace only (POLICY §1).
         for key in ("pane_id", "name"):
             hits = [a for a in live if a.get(key) == identity]
-            if len(hits) == 1:
-                return hits[0]
+            local = [a for a in hits if _workspace_of(a) == workspace_id]
+            if len(local) == 1:
+                return local[0]
+            foreign += [a for a in hits if a not in local and a not in foreign]
     tab_ids = {
         t.get("tab_id")
         for t in tabs
         if t.get("workspace_id") == workspace_id and t.get("label") == identity
     }
     hits = [a for a in live if a.get("tab_id") in tab_ids]
+    if not hits and foreign:
+        where = ", ".join(f"{a.get('pane_id')} in workspace {_workspace_of(a)}" for a in foreign)
+        raise PaneInvalid(
+            f"{identity!r} resolves to {where}, outside this workspace "
+            f"({workspace_id or '(unknown)'}); a pane reviewer must be in the "
+            "caller's workspace — name a local pane, or ask the user"
+        )
     if not hits:
         raise PaneMissing(
             f"no agent in a tab labelled {identity!r} in workspace "
@@ -168,6 +180,11 @@ def check_pane(
         raise PaneInvalid(f"pane {pane} is still changing state; let it settle")
     if status not in SETTLED_STATUSES:
         raise PaneInvalid(f"pane {pane} is {status!r}, not settled (idle/done)")
+
+
+def _workspace_of(agent: dict[str, Any]) -> str:
+    """The agent's workspace; pane ids are workspace-qualified (`w1:p2`)."""
+    return agent.get("workspace_id") or str(agent.get("pane_id") or "").partition(":")[0]
 
 
 def _session(agent: dict[str, Any]) -> Any:
@@ -284,7 +301,7 @@ def fetch_live(workspace_id: str) -> tuple[list[dict[str, Any]], list[dict[str, 
     if not workspace_id:
         raise PaneInvalid("HERDR_WORKSPACE_ID is empty; cannot resolve the reviewer pane")
 
-    def query(*args: str) -> dict[str, Any]:
+    def query(key: str, *args: str) -> list[dict[str, Any]]:
         try:
             proc = subprocess.run(
                 ["herdr", *args], capture_output=True, text=True, timeout=30
@@ -296,12 +313,21 @@ def fetch_live(workspace_id: str) -> tuple[list[dict[str, Any]], list[dict[str, 
                 f"herdr {' '.join(args)} exited {proc.returncode}: {proc.stderr.strip()}"
             )
         try:
-            return json.loads(proc.stdout)["result"]
+            items = json.loads(proc.stdout)["result"][key]
         except (json.JSONDecodeError, KeyError, TypeError) as exc:
-            raise PaneInvalid(f"unexpected herdr {' '.join(args)} output") from exc
+            raise PaneInvalid(
+                f"unexpected herdr {' '.join(args)} output: no .result.{key}"
+            ) from exc
+        # A missing/null list is an unreadable response, not "no reviewer":
+        # only a validated list may lead to PaneMissing and a headless run.
+        if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+            raise PaneInvalid(
+                f"unexpected herdr {' '.join(args)} output: .result.{key} is not a list of objects"
+            )
+        return items
 
-    tabs = query("tab", "list", "--workspace", workspace_id).get("tabs", [])
-    agents = query("agent", "list").get("agents", [])
+    tabs = query("tabs", "tab", "list", "--workspace", workspace_id)
+    agents = query("agents", "agent", "list")
     return tabs, agents
 
 
@@ -673,7 +699,9 @@ def persist_round(
 
     `decisions_file` is JSON: `{"decisions": [{item_id, decision, rationale,
     stated_edit?}], "plan_edits": [{section, summary}], "deferrals_at_exit":
-    [{item_id, severity, reason, target_version}]?}`. Run it after the plan
+    [{item_id, severity, reason, target_version}]?,
+    "user_deferred_open_questions": true?}` (the last only when the user
+    deferred open questions in the interactive flow). Run it after the plan
     edits of step 5, exactly where step 6 runs; run it again with
     `deferrals_at_exit` when the soft-block flow asks for a re-persist, and
     that run's `exit` is the promoted (`resolved_with_deferrals`) decision.
@@ -769,7 +797,14 @@ def persist_round(
     if state.deferrals_at_exit and decision.needs_soft_block:
         # The soft-block re-persist: promote here, because a pane round has no
         # ExitDecision in the planner's hands. `exit` is then the final line.
-        decision = escalate_to_resolved_with_deferrals(decision, state.deferrals_at_exit)
+        # Promotion is refused (the soft-blocked decision stands) unless the
+        # deferrals cover every item, and while an open question remains that
+        # the user did not defer personally.
+        decision = escalate_to_resolved_with_deferrals(
+            decision,
+            state.deferrals_at_exit,
+            user_deferred_open_questions=payload.get("user_deferred_open_questions") is True,
+        )
     return {
         "ok": True,
         "sidecar": str(sidecar_path),

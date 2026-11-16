@@ -175,7 +175,7 @@ def split_plan_file(plan_file: str | Path, *, repo_root: Path | None = None) -> 
     stops and asks.
 
     Supported: a `.md` file directly under `<repo_root>/plans/` whose stem
-    contains a hyphen. `repo_root` defaults to the process cwd, which is where
+    contains a hyphen and none of `* ? [ ]`. `repo_root` defaults to the process cwd, which is where
     every other path in this module resolves from.
     """
     root = (repo_root or Path.cwd()).resolve()
@@ -189,6 +189,16 @@ def split_plan_file(plan_file: str | Path, *, repo_root: Path | None = None) -> 
     if resolved.suffix != ".md":
         raise ValueError(f"plan file must be a .md file (got {plan_file})")
     stem = resolved.stem
+    # Every sidecar/snapshot/cost reader globs on `<version>-<slug>-…`; a glob
+    # metacharacter in the stem would make those readers miss the run's own
+    # files (e.g. `[12]` is a character class) and silently restart at round 1.
+    bad = sorted(set(stem) & set("*?[]"))
+    if bad:
+        raise ValueError(
+            f"plan file stem {stem!r} contains glob metacharacter(s) {' '.join(bad)}, "
+            "which the sidecar readers cannot match literally — ask the user to "
+            "choose a name without * ? [ ]; never rename the file yourself"
+        )
     dated = _DATE_PREFIX.match(stem)
     if dated:
         return dated.group(1), dated.group(2)
@@ -891,6 +901,9 @@ def exit_decision_summary(decision: ExitDecision) -> dict[str, Any]:
     return {
         "reason": decision.reason.value,
         "open_highs": list(decision.open_highs),
+        # Reviewer questions nobody answered. /ship stops on a non-empty list
+        # at a terminal exit: open questions are never auto-deferred.
+        "open_questions": list(decision.open_questions),
         "unvalidated_accepts": [list(pair) for pair in decision.unvalidated_accepts],
         "accounting_incomplete": decision.accounting_incomplete,
         "needs_soft_block": decision.needs_soft_block,
@@ -916,9 +929,25 @@ def accounting_deferral(reason: str = "round cost is a lower bound — an attemp
     )
 
 
+def items_needing_deferral(decision: ExitDecision) -> list[str]:
+    """Every item id a promotion must cover: open items, unvalidated accepts,
+    and the synthetic accounting item when the spend is a lower bound."""
+    ids = [
+        *decision.open_highs,
+        *decision.open_mediums,
+        *decision.open_questions,
+        *(item_id for item_id, _ in decision.unvalidated_accepts),
+    ]
+    if decision.accounting_incomplete:
+        ids.append(ACCOUNTING_DEFERRAL_ITEM_ID)
+    return ids
+
+
 def escalate_to_resolved_with_deferrals(
     decision: ExitDecision,
     deferrals: list[Deferral],
+    *,
+    user_deferred_open_questions: bool = False,
 ) -> ExitDecision:
     """Promote a soft-blocked exit to RESOLVED_WITH_DEFERRALS after the user
     completes the §5.4.1 deferral flow.
@@ -937,9 +966,21 @@ def escalate_to_resolved_with_deferrals(
     `unvalidated_accepts` forward is not optional: it has a default, so
     omitting it here silently resets it to empty and the end report loses
     exactly the skipped-validation items this escalation was meant to record.
+
+    The original decision also stands (no promotion) when the deferrals do
+    not cover every item in `items_needing_deferral`, or while an open
+    question remains and the user did not defer it personally
+    (`user_deferred_open_questions=True` only from the interactive flow).
+    Orchestrated mode never auto-defers a question, so its exit stays blocked
+    and /ship stops on the summary's `open_questions`.
     """
     if not deferrals:
         # No deferrals collected; original decision stands.
+        return decision
+    if decision.open_questions and not user_deferred_open_questions:
+        return decision
+    covered = {d.item_id for d in deferrals}
+    if any(item_id not in covered for item_id in items_needing_deferral(decision)):
         return decision
     return ExitDecision(
         reason=ExitReason.RESOLVED_WITH_DEFERRALS,

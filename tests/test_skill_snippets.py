@@ -100,6 +100,7 @@ def test_step_7_snippet_prints_the_cap_and_one_json_decision(
     assert json.loads(captured.out) == {
         "reason": "approved",
         "open_highs": [],
+        "open_questions": [],
         "unvalidated_accepts": [],
         "accounting_incomplete": False,
         "needs_soft_block": False,

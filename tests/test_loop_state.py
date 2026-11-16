@@ -1209,7 +1209,104 @@ def test_exit_decision_summary_is_one_json_line_of_the_stop_fields():
     assert json.loads(json.dumps(summary)) == {
         "reason": "ceiling_hit",
         "open_highs": ["f_r5_1"],
+        "open_questions": [],
         "unvalidated_accepts": [["f_r5_3", "high"]],
         "accounting_incomplete": True,
         "needs_soft_block": True,
     }
+
+
+# --- Post-review fixes (2026-11-15) -------------------------------------------
+
+
+def _medium_and_question_at_ceiling():
+    """Round 5 of 5: one undecided medium and one unanswered open question."""
+    state = _state(
+        round_n=5,
+        review=_review(
+            findings=[Finding("medium", "X", "Y", "Z", "W")],
+            open_questions=[OpenQuestion("oq_r5_1", "Which budget applies?")],
+        ),
+    )
+    decision = evaluate_exit(state, max_rounds=5, cumulative_cost_usd=0.5, cost_cap_usd=5.0)
+    assert decision.reason == ExitReason.CEILING_HIT
+    assert decision.needs_soft_block is True
+    return decision
+
+
+def test_summary_lists_unanswered_open_questions():
+    """/ship's proceed rule reads this JSON only, so the question must be in it."""
+    summary = exit_decision_summary(_medium_and_question_at_ceiling())
+    assert json.loads(json.dumps(summary))["open_questions"] == ["oq_r5_1"]
+
+
+def test_orchestrated_medium_deferral_does_not_promote_past_an_open_question():
+    """The /ship auto-deferral covers mediums only; the question keeps it blocked."""
+    decision = _medium_and_question_at_ceiling()
+    medium_only = [Deferral("f_r5_1", "medium", "auto-deferred by /ship at exit", "backlog")]
+    same = escalate_to_resolved_with_deferrals(decision, medium_only)
+    assert same is decision
+    summary = exit_decision_summary(same)
+    assert summary["reason"] == "ceiling_hit"
+    assert summary["needs_soft_block"] is True
+    assert summary["open_questions"] == ["oq_r5_1"]
+
+    # Even a deferral naming the question is not enough without the user.
+    both = medium_only + [Deferral("oq_r5_1", "open_question", "auto", "backlog")]
+    assert escalate_to_resolved_with_deferrals(decision, both) is decision
+
+
+def test_user_deferred_open_question_promotes_interactively():
+    decision = _medium_and_question_at_ceiling()
+    deferrals = [
+        Deferral("f_r5_1", "medium", "later", "v2.1"),
+        Deferral("oq_r5_1", "open_question", "user will decide in v2.1", "v2.1"),
+    ]
+    promoted = escalate_to_resolved_with_deferrals(
+        decision, deferrals, user_deferred_open_questions=True
+    )
+    assert promoted.reason == ExitReason.RESOLVED_WITH_DEFERRALS
+    assert promoted.needs_soft_block is False
+    # ...but not when the deferrals skip the medium.
+    assert escalate_to_resolved_with_deferrals(
+        decision, deferrals[1:], user_deferred_open_questions=True
+    ) is decision
+
+
+def test_promotion_requires_every_item_to_be_deferred():
+    state = _state(
+        round_n=5,
+        review=_review(findings=[Finding("medium", "a", "b", "c", "d"),
+                                 Finding("medium", "e", "f", "g", "h")]),
+    )
+    decision = evaluate_exit(state, max_rounds=5, cumulative_cost_usd=0.5, cost_cap_usd=5.0)
+    partial = [Deferral("f_r5_1", "medium", "later", "backlog")]
+    assert escalate_to_resolved_with_deferrals(decision, partial) is decision
+    full = partial + [Deferral("f_r5_2", "medium", "later", "backlog")]
+    assert (
+        escalate_to_resolved_with_deferrals(decision, full).reason
+        == ExitReason.RESOLVED_WITH_DEFERRALS
+    )
+
+
+def test_incomplete_accounting_needs_its_own_deferral_to_promote():
+    state = _state(round_n=5, review=_review(findings=[Finding("medium", "a", "b", "c", "d")]))
+    state.cost_accounting_complete = False
+    decision = evaluate_exit(state, max_rounds=5, cumulative_cost_usd=0.5, cost_cap_usd=5.0)
+    medium = [Deferral("f_r5_1", "medium", "later", "backlog")]
+    assert escalate_to_resolved_with_deferrals(decision, medium) is decision
+    promoted = escalate_to_resolved_with_deferrals(decision, medium + [accounting_deferral()])
+    assert promoted.reason == ExitReason.RESOLVED_WITH_DEFERRALS
+
+
+@pytest.mark.parametrize(
+    "name", ["v1-a[12].md", "v1-a*.md", "v1-a?.md", "v1-a]b.md", "2026-11-15-x[1].md"]
+)
+def test_split_plan_file_refuses_glob_metacharacters(isolated_repo, name):
+    """`v1-a[12]-round-1.json` does not match the glob `v1-a[12]-round-*.json`,
+    so such a run would silently restart at round 1. Refuse; never rename."""
+    plan = isolated_repo / "plans" / name
+    plan.write_text("# plan\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="glob metacharacter"):
+        split_plan_file(f"plans/{name}")
+    assert plan.is_file()  # never renamed

@@ -492,6 +492,7 @@ def test_persist_valid_result(repo):
     assert out["exit"] == {
         "reason": "no_exit",
         "open_highs": [],
+        "open_questions": [],
         "unvalidated_accepts": [["f_r1_1", "high"]],
         "accounting_incomplete": False,
         "needs_soft_block": False,
@@ -726,3 +727,105 @@ def test_cli_reports_failures_as_json_with_an_exit_code(repo, capsys, monkeypatc
     assert pane_round.main(["read", "1", "--req", request["req"]]) == 1
     printed = json.loads(capsys.readouterr().out)
     assert printed["ok"] is False and printed["kind"] == "blocked"
+
+
+# --- Post-review fixes (2026-11-15) -------------------------------------------
+
+
+def test_persist_does_not_promote_past_an_open_question(repo):
+    """Mixed medium + unanswered question at the ceiling: the /ship-style
+    medium deferral must not turn the exit into a proceed line."""
+    request = _request()
+    payload = {**FINDINGS, "open_questions": ["Which budget applies?"]}
+    _write_result(request, payload)
+    decisions = [
+        {"item_id": "f_r1_1", "decision": "reject", "rationale": "out of scope"},
+        {"item_id": "f_r1_2", "decision": "uncertain", "rationale": "later"},
+    ]
+    env = {"ADVERSARIAL_MAX_ROUNDS": "1"}
+    deferrals = [
+        {"item_id": "f_r1_2", "severity": "medium",
+         "reason": "auto-deferred by /ship at exit", "target_version": "backlog"}
+    ]
+    out = persist_round(
+        1, _decisions(repo, decisions, deferrals_at_exit=deferrals), req=request["req"], env=env
+    )
+    assert out["exit"]["reason"] == "ceiling_hit"
+    assert out["exit"]["needs_soft_block"] is True
+    assert out["exit"]["open_questions"] == ["oq_r1_1"]
+
+    # The interactive flow: the user personally defers the question too.
+    deferrals.append({"item_id": "oq_r1_1", "severity": "open_question",
+                      "reason": "user: decide in v2", "target_version": "v2"})
+    out = persist_round(
+        1,
+        _decisions(repo, decisions, deferrals_at_exit=deferrals,
+                   user_deferred_open_questions=True),
+        req=request["req"],
+        env=env,
+    )
+    assert out["exit"]["reason"] == "resolved_with_deferrals"
+
+
+def _fake_herdr(monkeypatch, tabs_stdout, agents_stdout):
+    """Mock herdr: no real pane is contacted."""
+    import subprocess
+
+    def run(argv, **_kwargs):
+        assert argv[0] == "herdr"
+        out = tabs_stdout if argv[1] == "tab" else agents_stdout
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+    monkeypatch.setattr(pane_round.subprocess, "run", run)
+
+
+GOOD_TABS = json.dumps({"result": {"tabs": []}})
+GOOD_AGENTS = json.dumps({"result": {"agents": []}})
+
+
+@pytest.mark.parametrize(
+    "tabs_stdout,agents_stdout",
+    [
+        ("{}", GOOD_AGENTS),                                         # no result
+        (json.dumps({"result": None}), GOOD_AGENTS),                 # null result
+        (json.dumps({"result": {}}), GOOD_AGENTS),                   # missing tabs
+        (json.dumps({"result": {"tabs": None}}), GOOD_AGENTS),       # null tabs
+        (json.dumps({"result": {"tabs": [1]}}), GOOD_AGENTS),        # not objects
+        (GOOD_TABS, json.dumps({"result": {}})),                     # missing agents
+        (GOOD_TABS, json.dumps({"result": {"agents": None}})),       # null agents
+        (GOOD_TABS, json.dumps({"result": {"agents": {"a": 1}}})),   # not a list
+    ],
+)
+def test_malformed_herdr_lookup_is_invalid_not_missing(monkeypatch, tabs_stdout, agents_stdout):
+    _fake_herdr(monkeypatch, tabs_stdout, agents_stdout)
+    with pytest.raises(PaneInvalid, match="unexpected herdr"):
+        pane_round.fetch_live("w1")
+    # ...so a configured pane never falls back to headless on it.
+    with pytest.raises(PaneInvalid):
+        _select(fetch=lambda: pane_round.fetch_live("w1"))
+
+
+def test_a_validated_empty_lookup_is_missing(monkeypatch):
+    _fake_herdr(monkeypatch, GOOD_TABS, GOOD_AGENTS)
+    assert pane_round.fetch_live("w1") == ([], [])
+    out = _select(fetch=lambda: pane_round.fetch_live("w1"))
+    assert out["reviewer"] == "headless" and out["configured_missing"] is True
+
+
+FOREIGN_AGENTS = AGENTS + [
+    _agent("w2:p8", "w2:t9", kind="codex", name="critic", session="far"),
+]
+
+
+@pytest.mark.parametrize("identity", ["critic", "w2:p9"])
+def test_a_named_target_in_another_workspace_is_refused(identity):
+    with pytest.raises(PaneInvalid, match="outside this workspace"):
+        resolve_pane(identity, workspace_id="w1", tabs=TABS, agents=FOREIGN_AGENTS)
+    with pytest.raises(PaneInvalid, match="outside this workspace"):
+        _select(named=identity, fetch=_fetch(agents=FOREIGN_AGENTS))
+
+
+def test_a_local_tab_label_wins_over_a_foreign_agent_name():
+    tabs = TABS + [_tab("w1:t5", "critic")]
+    agents = FOREIGN_AGENTS + [_agent("w1:p6", "w1:t5", kind="claude", session="loc")]
+    assert resolve_pane("critic", workspace_id="w1", tabs=tabs, agents=agents)["pane_id"] == "w1:p6"
