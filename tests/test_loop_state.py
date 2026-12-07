@@ -1235,15 +1235,15 @@ def _medium_and_question_at_ceiling():
 
 
 def test_summary_lists_unanswered_open_questions():
-    """/ship's proceed rule reads this JSON only, so the question must be in it."""
+    """/autoship's proceed rule reads this JSON only, so the question must be in it."""
     summary = exit_decision_summary(_medium_and_question_at_ceiling())
     assert json.loads(json.dumps(summary))["open_questions"] == ["oq_r5_1"]
 
 
 def test_orchestrated_medium_deferral_does_not_promote_past_an_open_question():
-    """The /ship auto-deferral covers mediums only; the question keeps it blocked."""
+    """The /autoship auto-deferral covers mediums only; the question keeps it blocked."""
     decision = _medium_and_question_at_ceiling()
-    medium_only = [Deferral("f_r5_1", "medium", "auto-deferred by /ship at exit", "backlog")]
+    medium_only = [Deferral("f_r5_1", "medium", "auto-deferred by /autoship at exit", "backlog")]
     same = escalate_to_resolved_with_deferrals(decision, medium_only)
     assert same is decision
     summary = exit_decision_summary(same)

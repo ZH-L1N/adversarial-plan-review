@@ -895,13 +895,13 @@ def exit_decision_summary(decision: ExitDecision) -> dict[str, Any]:
     """The fields an orchestrator needs to act on an exit, as plain JSON types.
 
     Printed as one JSON line by SKILL.md step 7 (and by `pane_round.py
-    persist`), so `/ship` can decide mechanically instead of re-deriving the
+    persist`), so `/autoship` can decide mechanically instead of re-deriving the
     stop conditions from a reason string.
     """
     return {
         "reason": decision.reason.value,
         "open_highs": list(decision.open_highs),
-        # Reviewer questions nobody answered. /ship stops on a non-empty list
+        # Reviewer questions nobody answered. /autoship stops on a non-empty list
         # at a terminal exit: open questions are never auto-deferred.
         "open_questions": list(decision.open_questions),
         "unvalidated_accepts": [list(pair) for pair in decision.unvalidated_accepts],
@@ -972,7 +972,7 @@ def escalate_to_resolved_with_deferrals(
     question remains and the user did not defer it personally
     (`user_deferred_open_questions=True` only from the interactive flow).
     Orchestrated mode never auto-defers a question, so its exit stays blocked
-    and /ship stops on the summary's `open_questions`.
+    and /autoship stops on the summary's `open_questions`.
     """
     if not deferrals:
         # No deferrals collected; original decision stands.

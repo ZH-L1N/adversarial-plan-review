@@ -672,7 +672,7 @@ def test_persist_again_with_deferrals_keeps_the_running_total(repo):
 
 
 def test_persist_again_with_deferrals_prints_the_promoted_exit(repo):
-    """/ship decides from the post-promotion line; for a pane round that is `exit`."""
+    """/autoship decides from the post-promotion line; for a pane round that is `exit`."""
     request = _request()
     _write_result(request)
     decisions = [
@@ -686,7 +686,7 @@ def test_persist_again_with_deferrals_prints_the_promoted_exit(repo):
 
     deferrals = [
         {"item_id": "f_r1_2", "severity": "medium",
-         "reason": "auto-deferred by /ship at exit", "target_version": "backlog"}
+         "reason": "auto-deferred by /autoship at exit", "target_version": "backlog"}
     ]
     out = persist_round(
         1, _decisions(repo, decisions, deferrals_at_exit=deferrals), req=request["req"], env=env
@@ -733,7 +733,7 @@ def test_cli_reports_failures_as_json_with_an_exit_code(repo, capsys, monkeypatc
 
 
 def test_persist_does_not_promote_past_an_open_question(repo):
-    """Mixed medium + unanswered question at the ceiling: the /ship-style
+    """Mixed medium + unanswered question at the ceiling: the /autoship-style
     medium deferral must not turn the exit into a proceed line."""
     request = _request()
     payload = {**FINDINGS, "open_questions": ["Which budget applies?"]}
@@ -745,7 +745,7 @@ def test_persist_does_not_promote_past_an_open_question(repo):
     env = {"ADVERSARIAL_MAX_ROUNDS": "1"}
     deferrals = [
         {"item_id": "f_r1_2", "severity": "medium",
-         "reason": "auto-deferred by /ship at exit", "target_version": "backlog"}
+         "reason": "auto-deferred by /autoship at exit", "target_version": "backlog"}
     ]
     out = persist_round(
         1, _decisions(repo, decisions, deferrals_at_exit=deferrals), req=request["req"], env=env

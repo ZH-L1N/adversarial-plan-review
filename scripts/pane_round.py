@@ -7,7 +7,7 @@ prompt builder, `RoundState`, decision-id validation, the atomic sidecar write,
 the fixes-md renderer and the claude-transport response parser, and supplies
 only what a pane needs on top:
 
-- `select`  — reviewer selection (one rule, shared with /ship's preflight) and
+- `select`  — reviewer selection (one rule, shared with /autoship's preflight) and
   the per-round validation of the live pane.
 - `prompt`  — build the round prompt and write `prompt.md` + `TASK.md` into a
   request directory inside the repo.
@@ -200,7 +200,7 @@ def select_reviewer(
     expect_kind: str | None = None,
     settle_seconds: float = SETTLE_SECONDS,
 ) -> dict[str, Any]:
-    """Pick the reviewer. One rule, used by this skill's Setup and /ship's preflight.
+    """Pick the reviewer. One rule, used by this skill's Setup and /autoship's preflight.
 
     1. A pane the user names for this invocation (`named`).
     2. Else, inside herdr and acting as hub: the standing reviewer named by

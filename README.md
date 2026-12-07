@@ -6,7 +6,7 @@ A Claude Code skill that runs a GAN-style adversarial review loop on a plan mark
 
 ## When to use
 
-The skill runs only on an explicit ask: say "adversarial plan review", "/adversarial-plan-review", "GAN review my plan", "codex-review my plan", "stress-test this plan with another model" or "use the codex pane to review the plan"; say yes when Claude offers it; or let `/ship` run it in orchestrated mode. Having just drafted a plan is **not** a trigger — Claude offers the review in one line and waits for a yes.
+The skill runs only on an explicit ask: say "adversarial plan review", "/adversarial-plan-review", "GAN review my plan", "codex-review my plan", "stress-test this plan with another model" or "use the codex pane to review the plan"; say yes when Claude offers it; or let `/autoship` run it in orchestrated mode. Having just drafted a plan is **not** a trigger — Claude offers the review in one line and waits for a yes.
 
 Ask for it when:
 - You've drafted an implementation plan and want adversarial pressure before writing code
